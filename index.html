@@ -43,6 +43,7 @@
           <span id="sync-badge" class="text-[11px] bg-amber-400/20 text-amber-200 px-2 py-0.5 rounded-full">로컬 모드</span>
         </div>
         <div class="flex items-center gap-2 text-xs">
+          <button onclick="pullFromCloud(true)" class="px-2.5 py-1 rounded-lg bg-emerald-800 hover:bg-emerald-700" title="최신 데이터 불러오기">↻ 동기화</button>
           <span id="current-teacher-label" class="bg-emerald-800 px-2.5 py-1 rounded-full"></span>
           <button onclick="logout()" class="px-2.5 py-1 rounded-lg bg-emerald-950/60 hover:bg-emerald-950">로그아웃</button>
         </div>
@@ -50,6 +51,7 @@
       <nav class="max-w-5xl mx-auto px-2 flex overflow-x-auto text-sm font-medium">
         <button onclick="switchTab('current')" id="tab-current" class="tab-btn px-4 py-3 border-b-2 border-amber-300 text-amber-200 whitespace-nowrap">재학생 관리</button>
         <button onclick="switchTab('new')" id="tab-new" class="tab-btn px-4 py-3 border-b-2 border-transparent text-emerald-100 hover:text-white whitespace-nowrap">신입생 관리</button>
+        <button onclick="switchTab('withdrawn')" id="tab-withdrawn" class="tab-btn px-4 py-3 border-b-2 border-transparent text-emerald-100 hover:text-white whitespace-nowrap">퇴원생 관리</button>
         <button onclick="switchTab('badge')" id="tab-badge" class="tab-btn px-4 py-3 border-b-2 border-transparent text-emerald-100 hover:text-white whitespace-nowrap">🏅 독서뱃지</button>
         <button onclick="switchTab('todo')" id="tab-todo" class="tab-btn px-4 py-3 border-b-2 border-transparent text-emerald-100 hover:text-white whitespace-nowrap">TO-DO LIST</button>
         <button onclick="switchTab('attendance')" id="tab-attendance" class="tab-btn px-4 py-3 border-b-2 border-transparent text-emerald-100 hover:text-white whitespace-nowrap">선생님 근태 캘린더</button>
@@ -282,15 +284,21 @@
       await sb.from('academy_state').upsert({ id: 'chaeknamu_main', payload: data, updated_by: currentUser, updated_at: new Date().toISOString() });
     }
 
-    async function pullFromCloud() {
-      if (!sb) return;
+    async function pullFromCloud(notify = false) {
+      if (!sb) {
+        if (notify) alert('현재 로컬 모드입니다. Supabase URL/KEY를 설정하면 기기 간 자동 동기화가 됩니다.');
+        return;
+      }
       const { data: row } = await sb.from('academy_state').select('payload').eq('id', 'chaeknamu_main').single();
       if (row && row.payload) {
         data = row.payload;
         if (!data.badges) data.badges = [];
+        if (!data.teachers) data.teachers = ['길로사 선생님', '조선희 선생님', '우경민 선생님'];
+        if (!data.teacherAttendance) data.teacherAttendance = {};
         localStorage.setItem('chaeknamu_cloud_cache', JSON.stringify(data));
         syncTeacherSelect();
         renderStudents(); renderBadges(); renderTodos(); renderCalendar(); renderTeacherAttendance();
+        if (notify) alert('최신 데이터를 불러왔습니다.');
       }
     }
 
@@ -299,11 +307,16 @@
       document.querySelectorAll('.tab-btn').forEach(b => { b.classList.remove('border-amber-300', 'text-amber-200'); b.classList.add('border-transparent', 'text-emerald-100'); });
       const active = document.getElementById('tab-' + tab);
       active.classList.add('border-amber-300', 'text-amber-200'); active.classList.remove('border-transparent', 'text-emerald-100');
-      document.getElementById('section-students').classList.toggle('hidden', tab !== 'current' && tab !== 'new');
+      const isStudentTab = tab === 'current' || tab === 'new' || tab === 'withdrawn';
+      document.getElementById('section-students').classList.toggle('hidden', !isStudentTab);
       document.getElementById('section-badge').classList.toggle('hidden', tab !== 'badge');
       document.getElementById('section-todo').classList.toggle('hidden', tab !== 'todo');
       document.getElementById('section-attendance').classList.toggle('hidden', tab !== 'attendance');
-      if (tab === 'current' || tab === 'new') { document.getElementById('student-section-title').textContent = tab === 'current' ? '재학생 목록' : '신입생 목록'; renderStudents(); }
+      if (isStudentTab) {
+        const titleMap = { current: '재학생 목록', new: '신입생 목록', withdrawn: '퇴원생 목록' };
+        document.getElementById('student-section-title').textContent = titleMap[tab];
+        renderStudents();
+      }
       else if (tab === 'badge') renderBadges();
       else if (tab === 'todo') renderTodos();
       else { renderCalendar(); renderTeacherAttendance(); }
@@ -359,7 +372,7 @@
       const feedbackIdx = findIdx('피드백', '마무리된 파일 메모', '마무리 파일 메모');
       const prevFeedbackIdx = findIdx('지난 것');
       const isNewSheet = headers.some(h => h.includes('학습'));
-      const targetType = isNewSheet ? 'new' : currentTab;
+      const targetType = isNewSheet ? 'new' : (['current', 'new', 'withdrawn'].includes(currentTab) ? currentTab : 'current');
       let added = 0;
 
       for (let i = 1; i < lines.length; i++) {
@@ -513,12 +526,15 @@
       else data.students.push(obj);
       await saveData(); closeStudentModal(); renderStudents();
     }
-    async function moveStudentType(id) {
+    async function moveStudentType(id, targetType) {
       const st = data.students.find(s => s.id === id);
       if (!st) return;
-      st.type = st.type === 'current' ? 'new' : 'current';
-      st.updatedBy = currentUser;
-      await saveData(); renderStudents();
+      const nextType = targetType || (st.type === 'current' ? 'new' : 'current');
+      st.type = nextType;
+      st.updatedBy = currentUser || '시스템';
+      st.movedAt = todayStr;
+      await saveData();
+      switchTab(nextType);
     }
     async function deleteStudent(id) {
       if (!confirm('삭제할까요?')) return;
@@ -536,7 +552,9 @@
           <div class="flex justify-between items-start gap-2">
             <div><span class="font-bold text-emerald-950">${s.name}</span><span class="text-xs text-stone-500 ml-1">${s.school || ''} · ${s.grade}</span></div>
             <div class="flex gap-1 text-xs shrink-0">
-              <button onclick="moveStudentType('${s.id}')" class="px-2 py-1 rounded bg-emerald-50 text-emerald-800">${s.type === 'new' ? '재학생으로' : '신입생으로'}</button>
+              ${s.type !== 'current' ? `<button onclick="moveStudentType('${s.id}', 'current')" class="px-2 py-1 rounded bg-emerald-50 text-emerald-800 hover:bg-emerald-100">재학생으로</button>` : ''}
+              ${s.type !== 'new' ? `<button onclick="moveStudentType('${s.id}', 'new')" class="px-2 py-1 rounded bg-sky-50 text-sky-800 hover:bg-sky-100">신입생으로</button>` : ''}
+              ${s.type !== 'withdrawn' ? `<button onclick="moveStudentType('${s.id}', 'withdrawn')" class="px-2 py-1 rounded bg-amber-50 text-amber-800 hover:bg-amber-100">퇴원생으로</button>` : ''}
               <button onclick="openStudentModal('${s.id}')" class="px-2 py-1 rounded bg-stone-100">수정</button>
               <button onclick="deleteStudent('${s.id}')" class="px-2 py-1 rounded bg-red-50 text-red-600">삭제</button>
             </div>
@@ -548,7 +566,7 @@
           ${s.feedback ? `<div class="text-xs bg-stone-50 p-2 rounded-lg whitespace-pre-wrap"><strong>피드백:</strong> ${s.feedback}</div>` : ''}
           ${s.memo ? `<div class="text-xs text-stone-500 whitespace-pre-wrap"><strong>메모:</strong> ${s.memo}</div>` : ''}
           ${(s.files && s.files.length) ? `<div class="flex flex-wrap gap-2 pt-1">${s.files.map(f => f.type.startsWith('image/') ? `<img src="${f.dataUrl}" onclick="zoomImage('${f.dataUrl}')" class="w-12 h-12 object-cover rounded border cursor-zoom-in" />` : `<a href="${f.dataUrl}" download="${f.name}" class="text-xs bg-stone-100 px-2 py-1 rounded border">📎 ${f.name}</a>`).join('')}</div>` : ''}
-          ${s.updatedBy ? `<div class="text-[11px] text-stone-400">최근 기록: ${s.updatedBy}</div>` : ''}
+          ${(s.updatedBy || s.movedAt) ? `<div class="text-[11px] text-stone-400">최근 기록: ${s.updatedBy || ''}${s.movedAt ? ` · 이동 ${s.movedAt}` : ''}</div>` : ''}
         </div>`).join('');
     }
 
@@ -629,6 +647,9 @@
 
     syncTeacherSelect();
     if (currentUser) { showApp(); pullFromCloud(); }
+    setInterval(() => {
+      if (sb && currentUser && !document.hidden) pullFromCloud();
+    }, 30000);
   </script>
 </body>
 </html>
